@@ -2,6 +2,12 @@
 
 Codex Notify is a small local macOS menu bar helper for Codex Desktop. It watches Codex session transcript files and shows a custom in-app toast whenever a new assistant reply arrives while Codex is in the background.
 
+## Screenshot
+
+This is what a reply looks like when Codex Notify catches a new assistant message:
+
+![Codex Notify reply toast](./codex%20reply.png)
+
 ## What It Does
 
 - Watches `~/.codex/sessions/YYYY/MM/DD/*.jsonl` for newly appended assistant replies.
