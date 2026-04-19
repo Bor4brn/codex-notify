@@ -33,3 +33,25 @@ func truncatesLongNotificationBody() {
     #expect(NotificationFormatter.phaseLabel(for: event.phase) == "Final")
     #expect(NotificationFormatter.recentReplyTitle(for: event) == "[Final] Codex Reply")
 }
+
+@Test
+func privacyModeUsesOnlyThreadTitleAndHidesBody() {
+    let event = AgentReplyEvent(
+        timestamp: "2026-04-09T10:00:00Z",
+        phase: .finalAnswer,
+        message: "secret body",
+        threadTitle: "Private thread"
+    )
+
+    #expect(NotificationFormatter.title(for: event, privacyModeEnabled: true) == "Private thread")
+    #expect(NotificationFormatter.body(for: event, privacyModeEnabled: true) == "")
+    #expect(NotificationFormatter.phaseLabel(for: .finalAnswer, privacyModeEnabled: true) == nil)
+    #expect(NotificationFormatter.recentReplyTitle(for: event, privacyModeEnabled: true) == "Private thread")
+}
+
+@Test
+func privacyModePolicyAllowsOnlyFinalAnswers() {
+    #expect(PrivacyMode.allowsReply(.commentary, isEnabled: true) == false)
+    #expect(PrivacyMode.allowsReply(.finalAnswer, isEnabled: true) == true)
+    #expect(PrivacyMode.allowsReply(.commentary, isEnabled: false) == true)
+}

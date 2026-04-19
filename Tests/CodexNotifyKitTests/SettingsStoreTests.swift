@@ -29,3 +29,20 @@ func persistsOnlyLaunchAtLoginWithoutRewritingLegacyNotificationKeys() {
     #expect(!userDefaults.bool(forKey: "commentaryNotificationsEnabled"))
     #expect(!userDefaults.bool(forKey: "finalAnswerNotificationsEnabled"))
 }
+
+@Test
+func defaultsPrivacyModeToDisabledAndPersistsToggles() {
+    let suiteName = "CodexNotify.SettingsStoreTests.\(UUID().uuidString)"
+    let userDefaults = UserDefaults(suiteName: suiteName)!
+    defer {
+        userDefaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let store = SettingsStore(userDefaults: userDefaults)
+    #expect(store.privacyModeEnabled == false)
+
+    store.privacyModeEnabled = true
+
+    let reloadedStore = SettingsStore(userDefaults: userDefaults)
+    #expect(reloadedStore.privacyModeEnabled == true)
+}

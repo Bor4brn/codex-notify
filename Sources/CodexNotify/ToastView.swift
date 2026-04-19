@@ -44,9 +44,10 @@ final class ToastView: NSVisualEffectView {
 
     func configure(with payload: ToastPayload) {
         titleLabel.stringValue = payload.title
-        phaseLabel.stringValue = payload.phaseLabel
+        phaseLabel.stringValue = payload.phaseLabel ?? ""
+        phaseBackgroundView.isHidden = payload.phaseLabel == nil
         snippetLabel.stringValue = payload.snippet
-        toolTip = "\(payload.title)\n\(payload.snippet)"
+        toolTip = payload.snippet.isEmpty ? payload.title : "\(payload.title)\n\(payload.snippet)"
     }
 
     override func mouseDown(with event: NSEvent) {

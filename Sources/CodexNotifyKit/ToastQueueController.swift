@@ -95,6 +95,21 @@ public final class ToastQueueController {
         presentNextIfPossible()
     }
 
+    public func clear() {
+        queuedPayloads.removeAll()
+        activeDismissTask?.cancel()
+        activeDismissTask = nil
+
+        guard activePayload != nil, !isDismissing else {
+            return
+        }
+
+        isDismissing = true
+        presenter.dismiss { [weak self] in
+            self?.finishDismissal()
+        }
+    }
+
     private func presentNextIfPossible() {
         guard activePayload == nil, !isDismissing, !queuedPayloads.isEmpty else {
             return

@@ -19,6 +19,15 @@ private func stringProperty(named name: String, of value: Any) -> String? {
     return child.value as? String
 }
 
+private func writeTranscript(
+    _ lines: [String],
+    to fileURL: URL
+) throws -> Int {
+    let contents = lines.joined(separator: "\n").appending("\n")
+    try contents.write(to: fileURL, atomically: true, encoding: .utf8)
+    return contents.utf8.count
+}
+
 @Test
 func waitsForCompletedAssistantReplyBeforeReturningEvent() throws {
     let root = FileManager.default.temporaryDirectory
@@ -238,4 +247,170 @@ func fallsBackToTaskCompleteWhenResponseItemDoesNotArrive() throws {
     #expect(thirdPoll.allSatisfy { stringProperty(named: "sessionID", of: $0) == "session-123" })
     #expect(thirdPoll.allSatisfy { stringProperty(named: "threadTitle", of: $0) == "Background replies" })
     #expect(thirdPoll.map { $0.transcriptURL?.path } == [resolvedFilePath])
+}
+
+@Test
+func resolvesSessionIdentifierFromReadableTranscriptHeaderNearByteCutoff() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let dayDirectory = root
+        .appendingPathComponent("2026", isDirectory: true)
+        .appendingPathComponent("04", isDirectory: true)
+        .appendingPathComponent("07", isDirectory: true)
+    try FileManager.default.createDirectory(at: dayDirectory, withIntermediateDirectories: true)
+
+    let sessionIndexURL = root.appendingPathComponent("session_index.jsonl")
+    try """
+    {"id":"session-123","thread_name":"Background replies","updated_at":"2026-04-07T20:31:37.477333Z"}
+    """.write(to: sessionIndexURL, atomically: true, encoding: .utf8)
+
+    let fileURL = dayDirectory.appendingPathComponent("large-header.jsonl")
+    let resolvedFilePath = fileURL.resolvingSymlinksInPath().path
+    let prefixLines = Array(repeating: #"{"timestamp":"t","type":"event_msg","payload":{"type":"agent_message"}}"#, count: 129)
+    let metadataLine = #"{"timestamp":"t","type":"session_meta","payload":{"id":"session-123"}}"#
+    let fillerLines = Array(repeating: #"{"timestamp":"t","type":"event_msg","payload":{"type":"agent_message"}}"#, count: 24)
+    let initialByteCount = try writeTranscript(prefixLines + [metadataLine] + fillerLines, to: fileURL)
+    #expect(initialByteCount < 16 * 1024)
+    #expect(prefixLines.count + 1 > 128)
+
+    let poller = SessionDirectoryPoller(
+        rootDirectory: root,
+        sessionIndexResolver: SessionIndexResolver(indexURL: sessionIndexURL),
+        now: {
+            ISO8601DateFormatter().date(from: "2026-04-07T12:00:00Z")!
+        }
+    )
+
+    try poller.prime()
+    let firstPoll = try poller.poll()
+    #expect(firstPoll.isEmpty)
+
+    let responseItem = """
+    {"timestamp":"2026-04-07T20:31:34.801Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"large header reply"}],"phase":"final_answer"}}
+    """ + "\n"
+    let handle = try FileHandle(forWritingTo: fileURL)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(responseItem.utf8))
+    try handle.close()
+
+    let replies = try poller.poll()
+    #expect(replies.map(\.message) == ["large header reply"])
+    #expect(replies.allSatisfy { stringProperty(named: "sessionID", of: $0) == "session-123" })
+    #expect(replies.allSatisfy { stringProperty(named: "threadTitle", of: $0) == "Background replies" })
+    #expect(replies.map { $0.transcriptURL?.path } == [resolvedFilePath])
+}
+
+@Test
+func returnsNilWhenSessionMetadataStartsBeyondReadableHeaderBoundary() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let dayDirectory = root
+        .appendingPathComponent("2026", isDirectory: true)
+        .appendingPathComponent("04", isDirectory: true)
+        .appendingPathComponent("07", isDirectory: true)
+    try FileManager.default.createDirectory(at: dayDirectory, withIntermediateDirectories: true)
+
+    let sessionIndexURL = root.appendingPathComponent("session_index.jsonl")
+    try """
+    {"id":"session-123","thread_name":"Background replies","updated_at":"2026-04-07T20:31:37.477333Z"}
+    """.write(to: sessionIndexURL, atomically: true, encoding: .utf8)
+
+    let fileURL = dayDirectory.appendingPathComponent("bounded-header.jsonl")
+    let resolvedFilePath = fileURL.resolvingSymlinksInPath().path
+    let prefixLine = #"{"timestamp":"t","type":"event_msg","payload":{"type":"agent_message"}}"#
+    let prefixLines = Array(repeating: prefixLine, count: 240)
+    let fillerLines = Array(repeating: #"{"timestamp":"t","type":"event_msg","payload":{"type":"agent_message"}}"#, count: 12)
+    let metadataLine = #"{"timestamp":"t","type":"session_meta","payload":{"id":"session-123"}}"#
+    let initialByteCount = try writeTranscript(prefixLines + fillerLines + [metadataLine], to: fileURL)
+    #expect(initialByteCount > 16 * 1024)
+
+    let poller = SessionDirectoryPoller(
+        rootDirectory: root,
+        sessionIndexResolver: SessionIndexResolver(indexURL: sessionIndexURL),
+        now: {
+            ISO8601DateFormatter().date(from: "2026-04-07T12:00:00Z")!
+        }
+    )
+
+    try poller.prime()
+    let firstPoll = try poller.poll()
+    #expect(firstPoll.isEmpty)
+
+    let responseItem = """
+    {"timestamp":"2026-04-07T20:31:34.801Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"header lookup should stay nil"}],"phase":"final_answer"}}
+    """ + "\n"
+    let handle = try FileHandle(forWritingTo: fileURL)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(responseItem.utf8))
+    try handle.close()
+
+    let replies = try poller.poll()
+    #expect(replies.map(\.message) == ["header lookup should stay nil"])
+    #expect(replies.allSatisfy { stringProperty(named: "sessionID", of: $0) == nil })
+    #expect(replies.allSatisfy { stringProperty(named: "threadTitle", of: $0) == nil })
+    #expect(replies.map { $0.transcriptURL?.path } == [resolvedFilePath])
+}
+
+@Test
+func returnsNilWhenTranscriptHeaderCannotBeRead() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let dayDirectory = root
+        .appendingPathComponent("2026", isDirectory: true)
+        .appendingPathComponent("04", isDirectory: true)
+        .appendingPathComponent("07", isDirectory: true)
+    try FileManager.default.createDirectory(at: dayDirectory, withIntermediateDirectories: true)
+
+    let sessionIndexURL = root.appendingPathComponent("session_index.jsonl")
+    try """
+    {"id":"session-123","thread_name":"Background replies","updated_at":"2026-04-07T20:31:37.477333Z"}
+    """.write(to: sessionIndexURL, atomically: true, encoding: .utf8)
+
+    let fileURL = dayDirectory.appendingPathComponent("unreadable-header.jsonl")
+    let resolvedFilePath = fileURL.resolvingSymlinksInPath().path
+    try """
+    {"timestamp":"t","type":"session_meta","payload":{"id":"session-123"}}
+    """.write(to: fileURL, atomically: true, encoding: .utf8)
+
+    let originalPermissions = try FileManager.default.attributesOfItem(atPath: fileURL.path)[.posixPermissions] as? NSNumber
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: fileURL.path)
+    defer {
+        if let originalPermissions {
+            try? FileManager.default.setAttributes([.posixPermissions: originalPermissions], ofItemAtPath: fileURL.path)
+        }
+    }
+
+    let poller = SessionDirectoryPoller(
+        rootDirectory: root,
+        sessionIndexResolver: SessionIndexResolver(indexURL: sessionIndexURL),
+        now: {
+            ISO8601DateFormatter().date(from: "2026-04-07T12:00:00Z")!
+        }
+    )
+
+    try poller.prime()
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+    let responseItem = """
+    {"timestamp":"2026-04-07T20:31:34.801Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"unreadable header reply"}],"phase":"final_answer"}}
+    """ + "\n"
+    let handle = try FileHandle(forWritingTo: fileURL)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(responseItem.utf8))
+    try handle.close()
+
+    let replies = try poller.poll()
+    #expect(replies.map(\.message) == ["unreadable header reply"])
+    #expect(replies.allSatisfy { stringProperty(named: "sessionID", of: $0) == nil })
+    #expect(replies.allSatisfy { stringProperty(named: "threadTitle", of: $0) == nil })
+    #expect(replies.map { $0.transcriptURL?.path } == [resolvedFilePath])
 }

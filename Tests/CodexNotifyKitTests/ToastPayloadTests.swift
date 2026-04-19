@@ -33,3 +33,19 @@ func fallsBackToCodexReplyAndTruncatesSnippet() {
     #expect(payload.phaseLabel == "Final")
     #expect(payload.snippet.count == 60)
 }
+
+@Test
+func privacyModeToastPayloadOmitsSnippetAndPhase() {
+    let event = AgentReplyEvent(
+        timestamp: "2026-04-09T10:00:00Z",
+        phase: .finalAnswer,
+        message: "secret body",
+        threadTitle: "Private thread"
+    )
+
+    let payload = ToastPayload(reply: event, privacyModeEnabled: true)
+
+    #expect(payload.title == "Private thread")
+    #expect(payload.snippet == "")
+    #expect(payload.phaseLabel == nil)
+}

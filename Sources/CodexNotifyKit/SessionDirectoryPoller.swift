@@ -1,6 +1,8 @@
 import Foundation
 
 public final class SessionDirectoryPoller {
+    private static let sessionIdentifierHeaderMaxBytes = 16 * 1024
+
     private let rootDirectory: URL
     private let sessionIndexResolver: SessionIndexResolver
     private let calendar: Calendar
@@ -201,10 +203,7 @@ public final class SessionDirectoryPoller {
     }
 
     private func sessionIdentifier(in url: URL) throws -> String? {
-        guard
-            let data = try? Data(contentsOf: url),
-            let contents = String(data: data, encoding: .utf8)
-        else {
+        guard let contents = try? readSessionHeader(from: url) else {
             return nil
         }
 
@@ -215,5 +214,15 @@ public final class SessionDirectoryPoller {
         }
 
         return nil
+    }
+
+    private func readSessionHeader(from url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer {
+            try? handle.close()
+        }
+
+        let headerData = try handle.read(upToCount: Self.sessionIdentifierHeaderMaxBytes) ?? Data()
+        return String(decoding: headerData, as: UTF8.self)
     }
 }

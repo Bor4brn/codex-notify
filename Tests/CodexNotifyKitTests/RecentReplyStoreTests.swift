@@ -67,3 +67,19 @@ func ignoresDuplicateLogicalReplies() {
 
     #expect(store.items.count == 1)
 }
+
+@Test
+func clearRemovesStoredReplies() {
+    let store = RecentReplyStore(capacity: 3)
+    store.record(
+        AgentReplyEvent(
+            timestamp: "2026-04-09T10:00:00Z",
+            phase: .finalAnswer,
+            message: "one"
+        )
+    )
+
+    store.clear()
+
+    #expect(store.items.isEmpty)
+}

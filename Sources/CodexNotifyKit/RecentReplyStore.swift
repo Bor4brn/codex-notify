@@ -24,6 +24,11 @@ public final class RecentReplyStore {
             keys.remove(ReplyKey(reply: removed))
         }
     }
+
+    public func clear() {
+        items.removeAll(keepingCapacity: true)
+        keys.removeAll(keepingCapacity: true)
+    }
 }
 
 private struct ReplyKey: Hashable {

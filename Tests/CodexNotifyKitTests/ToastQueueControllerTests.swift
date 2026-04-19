@@ -200,3 +200,31 @@ func presenterFailureLogsAndContinuesToLaterItems() {
     #expect(presenter.presentedPayloads == [succeeding])
     #expect(scheduler.entries.count == 1)
 }
+
+@Test
+@MainActor
+func clearingQueueCancelsVisibleToastAndDropsQueuedPayloads() {
+    let presenter = TestToastPresenter()
+    let scheduler = TestToastTimerScheduler()
+    let queue = ToastQueueController(
+        presenter: presenter,
+        timerScheduler: scheduler,
+        displayDuration: 4,
+        onActivate: { _ in }
+    )
+
+    let first = makePayload(idSuffix: "1")
+    let second = makePayload(idSuffix: "2")
+
+    queue.enqueue(first)
+    queue.enqueue(second)
+
+    let activeTask = try! #require(scheduler.entries.first?.task)
+
+    queue.clear()
+    scheduler.fireFirstActiveEntry()
+
+    #expect(activeTask.isCancelled)
+    #expect(presenter.dismissCallCount == 1)
+    #expect(presenter.presentedPayloads == [first])
+}

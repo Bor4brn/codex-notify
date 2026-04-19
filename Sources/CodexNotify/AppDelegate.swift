@@ -1,9 +1,16 @@
 import AppKit
 import CodexNotifyKit
 
+protocol ReplyMonitoring: Sendable {
+    func start(onUpdate: @escaping SessionReplyMonitor.UpdateHandler) async
+    func stop() async
+}
+
+extension SessionReplyMonitor: ReplyMonitoring {}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private enum RuntimeStatus: Equatable {
+    enum RuntimeStatus: Equatable {
         case watchingNormally
         case pollingError(String)
         case sessionFolderMissing
@@ -40,16 +47,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private let codexBundleIdentifier = "com.openai.codex"
-    private let pollInterval: TimeInterval = 0.25
-    private let sessionRootDirectory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".codex/sessions", isDirectory: true)
-
-    private lazy var poller = SessionDirectoryPoller(rootDirectory: sessionRootDirectory)
-    private let settingsStore = SettingsStore()
-    private let launchAgentManager = LaunchAgentManager()
-    private let recentReplyStore = RecentReplyStore(capacity: 10)
-    private let toastPresenter = ToastPanelController()
-    private let toastTimerScheduler = FoundationToastTimerScheduler()
+    private let sessionRootDirectory: URL
+    private let replyMonitor: any ReplyMonitoring
+    private let settingsStore: SettingsStore
+    private let launchAgentManager: LaunchAgentManager
+    private let recentReplyStore: RecentReplyStore
+    private let toastPresenter: any ToastPresenting
+    private let toastTimerScheduler: any ToastTimerScheduling
+    private let enqueueToastOverride: ((ToastPayload) -> Void)?
+    private let codexFrontmostProvider: () -> Bool
 
     private lazy var toastQueue = ToastQueueController(
         presenter: toastPresenter,
@@ -65,38 +71,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let menu = NSMenu()
-    private var timer: Timer?
     private var unreadCount = 0
-    private var lastPollingError: String?
     private var runtimeStatus: RuntimeStatus = .watchingNormally
+
+    init(
+        sessionRootDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".codex/sessions", isDirectory: true),
+        replyMonitor: (any ReplyMonitoring)? = nil,
+        settingsStore: SettingsStore = SettingsStore(),
+        launchAgentManager: LaunchAgentManager = LaunchAgentManager(),
+        recentReplyStore: RecentReplyStore = RecentReplyStore(capacity: 10),
+        toastPresenter: any ToastPresenting = ToastPanelController(),
+        toastTimerScheduler: any ToastTimerScheduling = FoundationToastTimerScheduler(),
+        enqueueToast: ((ToastPayload) -> Void)? = nil,
+        isCodexFrontmost: @escaping () -> Bool = {
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.openai.codex"
+        }
+    ) {
+        self.sessionRootDirectory = sessionRootDirectory
+        self.replyMonitor = replyMonitor ?? SessionReplyMonitor(
+            sessionRootDirectory: sessionRootDirectory,
+            poller: {
+                SessionDirectoryPoller(rootDirectory: sessionRootDirectory)
+            }
+        )
+        self.settingsStore = settingsStore
+        self.launchAgentManager = launchAgentManager
+        self.recentReplyStore = recentReplyStore
+        self.toastPresenter = toastPresenter
+        self.toastTimerScheduler = toastTimerScheduler
+        self.enqueueToastOverride = enqueueToast
+        self.codexFrontmostProvider = isCodexFrontmost
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         configureMenu()
         configureWorkspaceObserver()
         repairLaunchAtLoginIfNeeded()
-        updateRuntimeStatus()
         refreshStatusItem()
 
-        do {
-            try poller.prime()
-            lastPollingError = nil
-        } catch {
-            lastPollingError = error.localizedDescription
-            NSLog("CodexNotify prime failed: \(error.localizedDescription)")
-        }
-        updateRuntimeStatus()
+        Task { [weak self] in
+            guard let self else {
+                return
+            }
 
-        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.pollForReplies()
+            await replyMonitor.start { [weak self] update in
+                await MainActor.run {
+                    self?.handleMonitorUpdate(update)
+                }
             }
         }
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        timer?.invalidate()
+        Task {
+            await replyMonitor.stop()
+        }
     }
 
     @objc
@@ -147,7 +178,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(NotificationFormatter.title(for: reply), forType: .string)
+        pasteboard.setString(
+            NotificationFormatter.title(for: reply, privacyModeEnabled: settingsStore.privacyModeEnabled),
+            forType: .string
+        )
     }
 
     @objc
@@ -169,6 +203,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc
+    private func togglePrivacyMode(_ sender: Any?) {
+        setPrivacyModeEnabled(!settingsStore.privacyModeEnabled)
+    }
+
+    @objc
     private func quit(_ sender: Any?) {
         NSApp.terminate(nil)
     }
@@ -177,41 +216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func didActivateApplication(_ notification: Notification) {
         if isCodexFrontmost {
             clearUnread(nil)
-        }
-    }
-
-    private func pollForReplies() {
-        if isCodexFrontmost, unreadCount > 0 {
-            clearUnread(nil)
-        }
-
-        guard FileManager.default.fileExists(atPath: sessionRootDirectory.path) else {
-            lastPollingError = nil
-            updateRuntimeStatus()
-            return
-        }
-
-        do {
-            let replies = try poller.poll()
-            lastPollingError = nil
-            updateRuntimeStatus()
-
-            if !replies.isEmpty {
-                replies.forEach(recentReplyStore.record)
-                rebuildMenu()
-            }
-
-            guard !isCodexFrontmost, !replies.isEmpty else {
-                return
-            }
-
-            unreadCount += replies.count
-            refreshStatusItem()
-            enqueueToasts(for: replies)
-        } catch {
-            lastPollingError = error.localizedDescription
-            updateRuntimeStatus()
-            NSLog("CodexNotify poll failed: \(error.localizedDescription)")
         }
     }
 
@@ -231,7 +235,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func enqueueToasts(for replies: [AgentReplyEvent]) {
         for reply in replies {
-            toastQueue.enqueue(ToastPayload(reply: reply))
+            let payload = ToastPayload(reply: reply, privacyModeEnabled: settingsStore.privacyModeEnabled)
+            if let enqueueToastOverride {
+                enqueueToastOverride(payload)
+            } else {
+                toastQueue.enqueue(payload)
+            }
         }
     }
 
@@ -242,6 +251,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             title: "Launch at Login",
             isOn: settingsStore.launchAtLoginEnabled,
             action: #selector(toggleLaunchAtLogin(_:))
+        ))
+        menu.addItem(toggleMenuItem(
+            title: "Privacy Mode",
+            isOn: settingsStore.privacyModeEnabled,
+            action: #selector(togglePrivacyMode(_:))
         ))
         menu.addItem(.separator())
 
@@ -261,7 +275,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recentRepliesHeader.isEnabled = false
         menu.addItem(recentRepliesHeader)
 
-        if recentReplyStore.items.isEmpty {
+        if settingsStore.privacyModeEnabled {
+            let hiddenItem = NSMenuItem(
+                title: "Recent replies hidden while Privacy Mode is on",
+                action: nil,
+                keyEquivalent: ""
+            )
+            hiddenItem.isEnabled = false
+            menu.addItem(hiddenItem)
+        } else if recentReplyStore.items.isEmpty {
             let emptyItem = NSMenuItem(title: "No recent replies", action: nil, keyEquivalent: "")
             emptyItem.isEnabled = false
             menu.addItem(emptyItem)
@@ -291,11 +313,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func recentReplyMenuItem(for reply: AgentReplyEvent) -> NSMenuItem {
-        let item = NSMenuItem(title: NotificationFormatter.recentReplyTitle(for: reply), action: nil, keyEquivalent: "")
+        let item = NSMenuItem(
+            title: NotificationFormatter.recentReplyTitle(
+                for: reply,
+                privacyModeEnabled: settingsStore.privacyModeEnabled
+            ),
+            action: nil,
+            keyEquivalent: ""
+        )
         let submenu = NSMenu(title: item.title)
 
         let snippetItem = NSMenuItem(
-            title: NotificationFormatter.body(for: reply, limit: 80),
+            title: NotificationFormatter.body(
+                for: reply,
+                privacyModeEnabled: settingsStore.privacyModeEnabled,
+                limit: 80
+            ),
             action: nil,
             keyEquivalent: ""
         )
@@ -337,25 +370,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.toolTip = hasUnread ? "Codex replies waiting: \(unreadCount)" : "Codex Notify"
     }
 
-    private func updateRuntimeStatus() {
-        let nextStatus: RuntimeStatus
-
-        if !FileManager.default.fileExists(atPath: sessionRootDirectory.path) {
-            nextStatus = .sessionFolderMissing
-        } else if let lastPollingError {
-            nextStatus = .pollingError(lastPollingError)
-        } else {
-            nextStatus = .watchingNormally
-        }
-
-        guard nextStatus != runtimeStatus else {
-            return
-        }
-
-        runtimeStatus = nextStatus
-        rebuildMenu()
-    }
-
     private func openCodexForToast(_ payload: ToastPayload) {
         _ = payload
         openCodex(nil)
@@ -368,7 +382,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var isCodexFrontmost: Bool {
-        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == codexBundleIdentifier
+        codexFrontmostProvider()
     }
 
     private var currentExecutablePath: String {
@@ -388,5 +402,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             NSLog("CodexNotify launch-at-login repair failed: \(error.localizedDescription)")
         }
+    }
+
+    func prepareForTesting() {
+        configureMenu()
+    }
+
+    func setPrivacyModeEnabled(_ isEnabled: Bool) {
+        guard settingsStore.privacyModeEnabled != isEnabled else {
+            return
+        }
+
+        settingsStore.privacyModeEnabled = isEnabled
+
+        if isEnabled {
+            recentReplyStore.clear()
+            toastQueue.clear()
+        }
+
+        rebuildMenu()
+    }
+
+    func handleMonitorUpdate(_ update: SessionReplyMonitor.Update) {
+        if isCodexFrontmost, unreadCount > 0 {
+            clearUnread(nil)
+        }
+
+        applyRuntimeStatus(update.status)
+
+        let visibleReplies = update.replies.filter {
+            PrivacyMode.allowsReply($0.phase, isEnabled: settingsStore.privacyModeEnabled)
+        }
+
+        if !settingsStore.privacyModeEnabled, !visibleReplies.isEmpty {
+            visibleReplies.forEach(recentReplyStore.record)
+            rebuildMenu()
+        }
+
+        guard !isCodexFrontmost, !visibleReplies.isEmpty else {
+            return
+        }
+
+        unreadCount += visibleReplies.count
+        refreshStatusItem()
+        enqueueToasts(for: visibleReplies)
+    }
+
+    var recentRepliesForTesting: [AgentReplyEvent] {
+        recentReplyStore.items
+    }
+
+    var unreadCountForTesting: Int {
+        unreadCount
+    }
+
+    var runtimeStatusTitleForTesting: String {
+        runtimeStatus.title
+    }
+
+    var menuItemTitlesForTesting: [String] {
+        menu.items.map(\.title)
+    }
+
+    private func applyRuntimeStatus(_ status: SessionReplyMonitor.Status) {
+        let nextStatus: RuntimeStatus
+
+        switch status {
+        case .watchingNormally:
+            nextStatus = .watchingNormally
+        case .sessionFolderMissing:
+            nextStatus = .sessionFolderMissing
+        case .pollingError(let message):
+            nextStatus = .pollingError(message)
+        }
+
+        guard nextStatus != runtimeStatus else {
+            return
+        }
+
+        runtimeStatus = nextStatus
+        rebuildMenu()
     }
 }
