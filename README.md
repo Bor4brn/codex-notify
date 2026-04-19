@@ -24,7 +24,22 @@ This is what a reply looks like when Codex Notify catches a new assistant messag
 - macOS 13 or newer.
 - Codex Desktop installed on the machine.
 - Xcode / Command Line Tools with Swift 6 support.
-- A local Codex setup that writes session data into `~/.codex/`.
+- A local Codex setup that writes session data into a Codex home directory.
+
+## Codex Home Resolution
+
+Codex Notify resolves the Codex data directory in this order:
+
+1. `--codex-home /path/to/.codex`
+2. `CODEX_HOME=/path/to/.codex`
+3. Saved `UserDefaults` value for `codexHomePath`
+4. Fallback to `~/.codex`
+
+If your packaged app needs a persistent custom location, set it with:
+
+```bash
+defaults write local.codex.notify codexHomePath -string "/path/to/.codex"
+```
 
 ## Quick Start
 

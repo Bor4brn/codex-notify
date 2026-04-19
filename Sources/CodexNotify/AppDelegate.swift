@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     enum RuntimeStatus: Equatable {
         case watchingNormally
         case pollingError(String)
-        case sessionFolderMissing
+        case sessionFolderMissing(String)
 
         var title: String {
             switch self {
@@ -32,8 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return nil
             case .pollingError(let message):
                 return message
-            case .sessionFolderMissing:
-                return "Waiting for ~/.codex/sessions to appear."
+            case .sessionFolderMissing(let path):
+                return "Waiting for \(path) to appear."
             }
         }
     }
@@ -75,8 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var runtimeStatus: RuntimeStatus = .watchingNormally
 
     init(
-        sessionRootDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/sessions", isDirectory: true),
+        sessionRootDirectory: URL? = nil,
         replyMonitor: (any ReplyMonitoring)? = nil,
         settingsStore: SettingsStore = SettingsStore(),
         launchAgentManager: LaunchAgentManager = LaunchAgentManager(),
@@ -88,11 +87,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.openai.codex"
         }
     ) {
-        self.sessionRootDirectory = sessionRootDirectory
+        let resolvedLocation: CodexDataLocation
+        if let sessionRootDirectory {
+            resolvedLocation = CodexDataLocation(sessionRootDirectory: sessionRootDirectory)
+        } else {
+            let resolved = CodexDataLocationResolver(settingsStore: settingsStore).resolve()
+            resolvedLocation = resolved.location
+
+            if resolved.source == .commandLineArgument || resolved.source == .environment {
+                settingsStore.codexHomePath = resolved.location.codexHomeDirectory.path
+            }
+        }
+
+        let resolvedSessionRootDirectory = sessionRootDirectory ?? resolvedLocation.sessionRootDirectory
+
+        self.sessionRootDirectory = resolvedSessionRootDirectory
         self.replyMonitor = replyMonitor ?? SessionReplyMonitor(
-            sessionRootDirectory: sessionRootDirectory,
+            sessionRootDirectory: resolvedSessionRootDirectory,
             poller: {
-                SessionDirectoryPoller(rootDirectory: sessionRootDirectory)
+                SessionDirectoryPoller(
+                    rootDirectory: resolvedSessionRootDirectory,
+                    sessionIndexResolver: SessionIndexResolver(indexURL: resolvedLocation.sessionIndexURL)
+                )
             }
         )
         self.settingsStore = settingsStore
@@ -471,7 +487,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .watchingNormally:
             nextStatus = .watchingNormally
         case .sessionFolderMissing:
-            nextStatus = .sessionFolderMissing
+            nextStatus = .sessionFolderMissing(
+                NSString(string: sessionRootDirectory.path).abbreviatingWithTildeInPath
+            )
         case .pollingError(let message):
             nextStatus = .pollingError(message)
         }

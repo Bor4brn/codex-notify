@@ -166,7 +166,9 @@ struct AppDelegateTests {
     func monitorStatusesMapIntoRuntimeStatusMenuState() {
         let environment = TestSettingsEnvironment()
         defer { environment.cleanup() }
+        let sessionRootDirectory = URL(fileURLWithPath: "/Volumes/Data/custom-codex-home/sessions", isDirectory: true)
         let delegate = AppDelegate(
+            sessionRootDirectory: sessionRootDirectory,
             settingsStore: environment.settingsStore,
             recentReplyStore: RecentReplyStore(capacity: 10),
             enqueueToast: { _ in },
@@ -180,7 +182,7 @@ struct AppDelegateTests {
 
         delegate.handleMonitorUpdate(.init(status: .sessionFolderMissing, replies: []))
         #expect(delegate.runtimeStatusTitleForTesting == "Codex session folder missing")
-        #expect(delegate.menuItemTitlesForTesting.contains("Waiting for ~/.codex/sessions to appear."))
+        #expect(delegate.menuItemTitlesForTesting.contains("Waiting for /Volumes/Data/custom-codex-home/sessions to appear."))
 
         delegate.handleMonitorUpdate(.init(status: .watchingNormally, replies: []))
         #expect(delegate.runtimeStatusTitleForTesting == "Watching normally")

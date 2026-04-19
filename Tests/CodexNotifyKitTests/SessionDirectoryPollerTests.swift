@@ -29,6 +29,55 @@ private func writeTranscript(
 }
 
 @Test
+func derivesSessionIndexURLFromParentOfRootDirectoryWhenResolverIsOmitted() throws {
+    let codexHome = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: codexHome) }
+
+    let dayDirectory = codexHome
+        .appendingPathComponent("sessions", isDirectory: true)
+        .appendingPathComponent("2026", isDirectory: true)
+        .appendingPathComponent("04", isDirectory: true)
+        .appendingPathComponent("07", isDirectory: true)
+    try FileManager.default.createDirectory(at: dayDirectory, withIntermediateDirectories: true)
+
+    try """
+    {"id":"session-123","thread_name":"Background replies","updated_at":"2026-04-07T20:31:37.477333Z"}
+    """.write(
+        to: codexHome.appendingPathComponent("session_index.jsonl"),
+        atomically: true,
+        encoding: .utf8
+    )
+
+    let fileURL = dayDirectory.appendingPathComponent("rollout-1.jsonl")
+    try """
+    {"timestamp":"2026-04-07T20:31:28.450Z","type":"session_meta","payload":{"id":"session-123","timestamp":"2026-04-07T20:29:38.036Z","cwd":"\(sampleSessionCWD)"}}
+    """.write(to: fileURL, atomically: true, encoding: .utf8)
+
+    let poller = SessionDirectoryPoller(
+        rootDirectory: codexHome.appendingPathComponent("sessions", isDirectory: true),
+        now: {
+            ISO8601DateFormatter().date(from: "2026-04-07T12:00:00Z")!
+        }
+    )
+
+    try poller.prime()
+
+    let appended = """
+    {"timestamp":"2026-04-07T20:31:33.801Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"new"}],"phase":"final_answer"}}
+    """ + "\n"
+    let handle = try FileHandle(forWritingTo: fileURL)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data(appended.utf8))
+    try handle.close()
+
+    let replies = try poller.poll()
+    #expect(replies.map(\.message) == ["new"])
+    #expect(replies.allSatisfy { stringProperty(named: "threadTitle", of: $0) == "Background replies" })
+}
+
+@Test
 func waitsForCompletedAssistantReplyBeforeReturningEvent() throws {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)

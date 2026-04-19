@@ -15,12 +15,16 @@ public final class SessionDirectoryPoller {
 
     public init(
         rootDirectory: URL,
-        sessionIndexResolver: SessionIndexResolver = SessionIndexResolver(),
+        sessionIndexResolver: SessionIndexResolver? = nil,
         calendar: Calendar = .current,
         now: @escaping () -> Date = Date.init
     ) {
         self.rootDirectory = rootDirectory
-        self.sessionIndexResolver = sessionIndexResolver
+        self.sessionIndexResolver = sessionIndexResolver ?? SessionIndexResolver(
+            indexURL: rootDirectory
+                .deletingLastPathComponent()
+                .appendingPathComponent("session_index.jsonl", isDirectory: false)
+        )
         self.calendar = calendar
         self.now = now
     }

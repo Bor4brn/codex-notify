@@ -7,12 +7,16 @@ public final class SessionIndexResolver {
     private var cachedEntries: [SessionIndexEntry]?
 
     public convenience init(
-        indexURL: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".codex/session_index.jsonl", isDirectory: false),
+        indexURL: URL? = nil,
         fileManager: FileManager = .default
     ) {
+        let resolvedIndexURL = indexURL ?? CodexDataLocationResolver(
+            settingsStore: SettingsStore(),
+            homeDirectoryProvider: { fileManager.homeDirectoryForCurrentUser }
+        ).resolve().location.sessionIndexURL
+
         self.init(
-            indexURL: indexURL,
+            indexURL: resolvedIndexURL,
             fileSnapshotProvider: Self.defaultFileSnapshotProvider(fileManager: fileManager)
         )
     }

@@ -46,3 +46,23 @@ func defaultsPrivacyModeToDisabledAndPersistsToggles() {
     let reloadedStore = SettingsStore(userDefaults: userDefaults)
     #expect(reloadedStore.privacyModeEnabled == true)
 }
+
+@Test
+func persistsOptionalCodexHomePath() {
+    let suiteName = "CodexNotify.SettingsStoreTests.\(UUID().uuidString)"
+    let userDefaults = UserDefaults(suiteName: suiteName)!
+    defer {
+        userDefaults.removePersistentDomain(forName: suiteName)
+    }
+
+    let store = SettingsStore(userDefaults: userDefaults)
+    #expect(store.codexHomePath == nil)
+
+    store.codexHomePath = "/Volumes/Data/custom-codex-home"
+
+    let reloadedStore = SettingsStore(userDefaults: userDefaults)
+    #expect(reloadedStore.codexHomePath == "/Volumes/Data/custom-codex-home")
+
+    reloadedStore.codexHomePath = nil
+    #expect(store.codexHomePath == nil)
+}
